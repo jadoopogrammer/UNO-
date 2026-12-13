@@ -46,3 +46,12 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Archives (e.g. zipped platform folders) — keep them out of the repo
+*.rar
+
+# Release signing secrets — never commit the keystore or its passwords.
+# See CHANGES_AUDIT.md, "Phase 2 signing setup".
+key.properties
+*.jks
+*.keystore

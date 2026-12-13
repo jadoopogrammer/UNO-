@@ -7,12 +7,15 @@ class GameRules {
   final bool skipBounce; // 5. Skip Bounce (playing Skip passes skip forward)
   final bool pureWildFour; // 6. Pure Wild +4 (play anytime without challenge)
   final bool mercyRule; // 7. The Mercy Rule (hand >= 15 cards eliminated)
-  final bool doublePlay; // 8. Double Play (matching number pairs played together)
+  final bool
+  doublePlay; // 8. Double Play (matching number pairs played together)
   final bool superStack; // 9. Super Stack (+2 can stack on +4)
   final bool quickBlitz; // 10. Quick Blitz (fast 15s turn timer)
   final bool safeUno; // 11. Safe UNO Protection (friendly family grace period)
-  final bool reverseDeflection; // 12. Reverse Deflection (bounces penalties back)
-  final bool forcePlayDrawn; // 13. Blind Mystery Draw (auto-play drawn card if matching)
+  final bool
+  reverseDeflection; // 12. Reverse Deflection (bounces penalties back)
+  final bool
+  forcePlayDrawn; // 13. Blind Mystery Draw (auto-play drawn card if matching)
   final bool monopolyColor; // 14. Monopoly Color Lock (locks color for 2 turns)
 
   final bool officialChallengeRule; // Challenge +4 legality
@@ -101,43 +104,42 @@ class GameRules {
   }
 
   Map<String, dynamic> toJson() => {
-        'allowStacking': allowStacking,
-        'drawUntilMatch': drawUntilMatch,
-        'allow7_0': allow7_0,
-        'allowJumpIn': allowJumpIn,
-        'skipBounce': skipBounce,
-        'pureWildFour': pureWildFour,
-        'mercyRule': mercyRule,
-        'doublePlay': doublePlay,
-        'superStack': superStack,
-        'quickBlitz': quickBlitz,
-        'safeUno': safeUno,
-        'reverseDeflection': reverseDeflection,
-        'forcePlayDrawn': forcePlayDrawn,
-        'monopolyColor': monopolyColor,
-        'officialChallengeRule': officialChallengeRule,
-        'turnTimeoutSeconds': turnTimeoutSeconds,
-        'targetScore': targetScore,
-      };
+    'allowStacking': allowStacking,
+    'drawUntilMatch': drawUntilMatch,
+    'allow7_0': allow7_0,
+    'allowJumpIn': allowJumpIn,
+    'skipBounce': skipBounce,
+    'pureWildFour': pureWildFour,
+    'mercyRule': mercyRule,
+    'doublePlay': doublePlay,
+    'superStack': superStack,
+    'quickBlitz': quickBlitz,
+    'safeUno': safeUno,
+    'reverseDeflection': reverseDeflection,
+    'forcePlayDrawn': forcePlayDrawn,
+    'monopolyColor': monopolyColor,
+    'officialChallengeRule': officialChallengeRule,
+    'turnTimeoutSeconds': turnTimeoutSeconds,
+    'targetScore': targetScore,
+  };
 
   factory GameRules.fromJson(Map<String, dynamic> json) => GameRules(
-        allowStacking: (json['allowStacking'] as bool?) ?? false,
-        drawUntilMatch: (json['drawUntilMatch'] as bool?) ?? false,
-        allow7_0: (json['allow7_0'] as bool?) ?? false,
-        allowJumpIn: (json['allowJumpIn'] as bool?) ?? false,
-        skipBounce: (json['skipBounce'] as bool?) ?? false,
-        pureWildFour: (json['pureWildFour'] as bool?) ?? false,
-        mercyRule: (json['mercyRule'] as bool?) ?? false,
-        doublePlay: (json['doublePlay'] as bool?) ?? false,
-        superStack: (json['superStack'] as bool?) ?? false,
-        quickBlitz: (json['quickBlitz'] as bool?) ?? false,
-        safeUno: (json['safeUno'] as bool?) ?? false,
-        reverseDeflection: (json['reverseDeflection'] as bool?) ?? false,
-        forcePlayDrawn: (json['forcePlayDrawn'] as bool?) ?? false,
-        monopolyColor: (json['monopolyColor'] as bool?) ?? false,
-        officialChallengeRule:
-            (json['officialChallengeRule'] as bool?) ?? true,
-        turnTimeoutSeconds: (json['turnTimeoutSeconds'] as int?) ?? 30,
-        targetScore: (json['targetScore'] as int?) ?? 0,
-      );
+    allowStacking: (json['allowStacking'] as bool?) ?? false,
+    drawUntilMatch: (json['drawUntilMatch'] as bool?) ?? false,
+    allow7_0: (json['allow7_0'] as bool?) ?? false,
+    allowJumpIn: (json['allowJumpIn'] as bool?) ?? false,
+    skipBounce: (json['skipBounce'] as bool?) ?? false,
+    pureWildFour: (json['pureWildFour'] as bool?) ?? false,
+    mercyRule: (json['mercyRule'] as bool?) ?? false,
+    doublePlay: (json['doublePlay'] as bool?) ?? false,
+    superStack: (json['superStack'] as bool?) ?? false,
+    quickBlitz: (json['quickBlitz'] as bool?) ?? false,
+    safeUno: (json['safeUno'] as bool?) ?? false,
+    reverseDeflection: (json['reverseDeflection'] as bool?) ?? false,
+    forcePlayDrawn: (json['forcePlayDrawn'] as bool?) ?? false,
+    monopolyColor: (json['monopolyColor'] as bool?) ?? false,
+    officialChallengeRule: (json['officialChallengeRule'] as bool?) ?? true,
+    turnTimeoutSeconds: (json['turnTimeoutSeconds'] as int?) ?? 30,
+    targetScore: (json['targetScore'] as int?) ?? 0,
+  );
 }

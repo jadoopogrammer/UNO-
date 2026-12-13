@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 
 enum SoundEffect {
   buttonTap,
@@ -23,18 +27,172 @@ enum SoundEffect {
   cardDeal,
 }
 
+/// Persisted audio settings, stored as JSON in the app files directory
+/// (`uno_audio_settings.json`).
+///
+/// Pure encode/decode/validation lives here so it can be unit tested
+/// without instantiating [AudioManager] or any platform player.
+class AudioSettings {
+  final bool bgmEnabled;
+  final bool sfxEnabled;
+  final double bgmVolume;
+  final double sfxVolume;
+
+  /// Absolute path of the user-picked BGM file, or null for a preset.
+  final String? customTrackPath;
+
+  /// Display title of the custom track (original file name).
+  final String? customTrackTitle;
+
+  /// Preset track index, or [AudioManager.customTrackIndex] when a custom
+  /// track is selected.
+  final int selectedTrackIndex;
+
+  const AudioSettings({
+    this.bgmEnabled = true,
+    this.sfxEnabled = true,
+    this.bgmVolume = 0.35,
+    this.sfxVolume = 0.75,
+    this.customTrackPath,
+    this.customTrackTitle,
+    this.selectedTrackIndex = 0,
+  });
+
+  static const AudioSettings defaults = AudioSettings();
+
+  AudioSettings copyWith({
+    bool? bgmEnabled,
+    bool? sfxEnabled,
+    double? bgmVolume,
+    double? sfxVolume,
+    String? customTrackPath,
+    String? customTrackTitle,
+    int? selectedTrackIndex,
+    bool clearCustomTrack = false,
+  }) {
+    return AudioSettings(
+      bgmEnabled: bgmEnabled ?? this.bgmEnabled,
+      sfxEnabled: sfxEnabled ?? this.sfxEnabled,
+      bgmVolume: bgmVolume ?? this.bgmVolume,
+      sfxVolume: sfxVolume ?? this.sfxVolume,
+      customTrackPath: clearCustomTrack
+          ? null
+          : (customTrackPath ?? this.customTrackPath),
+      customTrackTitle: clearCustomTrack
+          ? null
+          : (customTrackTitle ?? this.customTrackTitle),
+      selectedTrackIndex: selectedTrackIndex ?? this.selectedTrackIndex,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'bgmEnabled': bgmEnabled,
+    'sfxEnabled': sfxEnabled,
+    'bgmVolume': bgmVolume,
+    'sfxVolume': sfxVolume,
+    'customTrackPath': customTrackPath,
+    'customTrackTitle': customTrackTitle,
+    'selectedTrackIndex': selectedTrackIndex,
+  };
+
+  String encode() => jsonEncode(toJson());
+
+  /// Validates an already-parsed JSON value: wrong types and out-of-range
+  /// numbers fall back to defaults / clamps instead of throwing. Throws
+  /// [FormatException] only when [decoded] is not a JSON object.
+  factory AudioSettings.fromDecodedJson(Object? decoded) {
+    if (decoded is! Map) {
+      throw const FormatException('Audio settings JSON is not an object');
+    }
+    final data = decoded.map((k, v) => MapEntry(k.toString(), v));
+
+    bool boolOr(Object? value, bool fallback) =>
+        value is bool ? value : fallback;
+    double volumeOr(Object? value, double fallback) =>
+        (value is num && value.isFinite)
+        ? value.toDouble().clamp(0.0, 1.0)
+        : fallback;
+    String? stringOrNull(Object? value) =>
+        (value is String && value.trim().isNotEmpty) ? value : null;
+
+    final customPath = stringOrNull(data['customTrackPath']);
+    var trackIndex = 0;
+    final rawIndex = data['selectedTrackIndex'];
+    if (rawIndex is num && rawIndex.isFinite) {
+      trackIndex = rawIndex.toInt();
+      final isPreset =
+          trackIndex >= 0 && trackIndex < AudioManager.presetTrackNames.length;
+      if (!isPreset && trackIndex != AudioManager.customTrackIndex) {
+        trackIndex = 0;
+      }
+    }
+    // A custom selection without a path (or vice versa) is inconsistent;
+    // normalize to the preset the index points at, else preset 0.
+    if (trackIndex == AudioManager.customTrackIndex && customPath == null) {
+      trackIndex = 0;
+    }
+
+    return AudioSettings(
+      bgmEnabled: boolOr(data['bgmEnabled'], defaults.bgmEnabled),
+      sfxEnabled: boolOr(data['sfxEnabled'], defaults.sfxEnabled),
+      bgmVolume: volumeOr(data['bgmVolume'], defaults.bgmVolume),
+      sfxVolume: volumeOr(data['sfxVolume'], defaults.sfxVolume),
+      customTrackPath: customPath,
+      customTrackTitle: customPath == null
+          ? null
+          : stringOrNull(data['customTrackTitle']),
+      selectedTrackIndex: trackIndex,
+    );
+  }
+
+  /// Parses [content] as JSON and validates it. Throws [FormatException]
+  /// on malformed JSON or a non-object document.
+  factory AudioSettings.decode(String content) =>
+      AudioSettings.fromDecodedJson(jsonDecode(content));
+
+  /// Reads settings from [file]; returns null when the file does not exist.
+  /// Throws on unreadable/corrupt content so the caller can log it.
+  static Future<AudioSettings?> readFromFile(File file) async {
+    if (!await file.exists()) return null;
+    return AudioSettings.decode(await file.readAsString());
+  }
+
+  Future<void> writeToFile(File file) async {
+    await file.parent.create(recursive: true);
+    await file.writeAsString(encode(), flush: true);
+  }
+}
+
 class AudioManager {
   static final AudioManager _instance = AudioManager._internal();
   factory AudioManager() => _instance;
   AudioManager._internal();
 
-  final AudioPlayer _bgmPlayer = AudioPlayer();
-  final AudioPlayer _sfxPlayer = AudioPlayer();
+  static const String _logTag = 'AudioManager';
+  static const String settingsFileName = 'uno_audio_settings.json';
 
-  bool _isBgmEnabled = true;
-  bool _isSfxEnabled = true;
-  double _bgmVolume = 0.35; // Audible, soft and relaxing
-  double _sfxVolume = 0.75;
+  /// [selectedTrackIndex] value meaning "the custom track is selected".
+  static const int customTrackIndex = 99;
+
+  static const MethodChannel _hardwareChannel = MethodChannel(
+    'com.unomaster.uno_game/hardware',
+  );
+
+  final AudioPlayer _bgmPlayer = AudioPlayer();
+
+  /// Round-robin SFX pool: rapid/overlapping effects (card play + UNO call
+  /// + turn chime) no longer stop each other on a single player.
+  static const int sfxPoolSize = 4;
+  final List<AudioPlayer> _sfxPool = List.generate(
+    sfxPoolSize,
+    (_) => AudioPlayer(),
+  );
+  int _sfxPoolCursor = 0;
+
+  bool _isBgmEnabled = AudioSettings.defaults.bgmEnabled;
+  bool _isSfxEnabled = AudioSettings.defaults.sfxEnabled;
+  double _bgmVolume = AudioSettings.defaults.bgmVolume;
+  double _sfxVolume = AudioSettings.defaults.sfxVolume;
 
   String? _customBgmPath;
   String? _customBgmName;
@@ -57,7 +215,8 @@ class AudioManager {
     if (_customBgmName != null) {
       return '📁 $_customBgmName';
     }
-    if (_selectedTrackIndex >= 0 && _selectedTrackIndex < presetTrackNames.length) {
+    if (_selectedTrackIndex >= 0 &&
+        _selectedTrackIndex < presetTrackNames.length) {
       return presetTrackNames[_selectedTrackIndex];
     }
     return presetTrackNames[0];
@@ -67,22 +226,186 @@ class AudioManager {
   final Map<int, String> _presetTrackPaths = {};
 
   bool _isInitialized = false;
+  Future<void>? _initFuture;
+  bool _settingsLoaded = false;
+  Directory? _resolvedSettingsDirectory;
+  Timer? _saveDebounce;
 
-  Future<void> init() async {
-    if (_isInitialized) return;
-    _isInitialized = true;
+  /// Injectable settings directory for tests; when set it wins over the
+  /// native app files directory.
+  Directory? settingsDirectoryOverride;
 
+  static void _log(String message, {Object? error, int level = 800}) {
+    developer.log(message, name: _logTag, level: level, error: error);
+  }
+
+  AudioSettings get currentSettings => AudioSettings(
+    bgmEnabled: _isBgmEnabled,
+    sfxEnabled: _isSfxEnabled,
+    bgmVolume: _bgmVolume,
+    sfxVolume: _sfxVolume,
+    customTrackPath: _customBgmPath,
+    customTrackTitle: _customBgmName,
+    selectedTrackIndex: _selectedTrackIndex,
+  );
+
+  /// Initializes players, loads persisted settings, and synthesizes the
+  /// SFX/BGM caches.
+  ///
+  /// [_isInitialized] becomes true only after initialization succeeds.
+  /// Failures are logged and swallowed (callers fire-and-forget this), and
+  /// the next [init] call retries. Concurrent calls share one attempt.
+  Future<void> init() {
+    if (_isInitialized) return Future.value();
+    return _initFuture ??= _doInit().whenComplete(() => _initFuture = null);
+  }
+
+  Future<void> _doInit() async {
     try {
+      // Settings first so player volumes start at the persisted values.
+      // Best-effort: a corrupt/unreadable settings file logs and falls
+      // back to defaults rather than blocking audio entirely.
+      await loadSettings();
+
       await _bgmPlayer.setReleaseMode(ReleaseMode.loop);
       await _bgmPlayer.setVolume(_bgmVolume);
-      await _sfxPlayer.setVolume(_sfxVolume);
+      for (final player in _sfxPool) {
+        await player.setReleaseMode(ReleaseMode.stop);
+        await player.setVolume(_sfxVolume);
+      }
 
       // 1. Generate SFX cache
       _generateSoundEffects();
 
       // 2. Generate and write built-in BGM audio tracks to disk
+      // (best-effort; startBgm has an in-memory fallback).
       await _cachePresetBgmTracks();
-    } catch (_) {}
+
+      _isInitialized = true;
+      _log('Initialized (bgm=$_isBgmEnabled, sfx=$_isSfxEnabled)', level: 500);
+    } catch (e, stack) {
+      _isInitialized = false;
+      developer.log(
+        'Initialization failed; will retry on next init()',
+        name: _logTag,
+        level: 1000,
+        error: e,
+        stackTrace: stack,
+      );
+    }
+  }
+
+  // --- Settings persistence ---
+
+  Future<Directory> _settingsDirectory() async {
+    final override = settingsDirectoryOverride;
+    if (override != null) return override;
+    final cached = _resolvedSettingsDirectory;
+    if (cached != null) return cached;
+    Directory? dir;
+    try {
+      final path = await _hardwareChannel.invokeMethod<String>(
+        'getAppFilesDir',
+      );
+      if (path != null && path.isNotEmpty) dir = Directory(path);
+    } catch (e) {
+      // MissingPluginException on desktop/tests, PlatformException on
+      // Android if the native side fails: fall through to the fallback.
+      _log('getAppFilesDir unavailable, using fallback dir', error: e);
+    }
+    if (dir == null) {
+      final home = Platform.environment['HOME'];
+      dir = (home != null && home.isNotEmpty)
+          ? Directory('$home/.uno_game')
+          : Directory.systemTemp;
+    }
+    _resolvedSettingsDirectory = dir;
+    return dir;
+  }
+
+  /// Loads persisted settings (called by [init]; safe to call directly).
+  /// A custom track whose file no longer exists is cleared, logged, and
+  /// playback falls back to the built-in preset.
+  Future<void> loadSettings({Directory? directory}) async {
+    try {
+      final dir = directory ?? await _settingsDirectory();
+      final file = File('${dir.path}/$settingsFileName');
+      final settings = await AudioSettings.readFromFile(file);
+      if (settings == null) {
+        _log('No audio settings at ${file.path}; using defaults', level: 500);
+        _settingsLoaded = true;
+        return;
+      }
+      _applySettings(settings);
+      _settingsLoaded = true;
+      _log('Loaded audio settings from ${file.path}', level: 500);
+
+      if (_customBgmPath != null && !File(_customBgmPath!).existsSync()) {
+        _log(
+          'Custom BGM file missing ($_customBgmPath); '
+          'clearing it and falling back to built-in track',
+          level: 900,
+        );
+        _customBgmPath = null;
+        _customBgmName = null;
+        if (_selectedTrackIndex == customTrackIndex) {
+          _selectedTrackIndex = 0;
+        }
+        _scheduleSave();
+      }
+    } catch (e, stack) {
+      // Corrupt JSON / unreadable file: keep current (default) values.
+      // Mark loaded so later user changes still persist over the bad file.
+      _settingsLoaded = true;
+      developer.log(
+        'Failed to load audio settings; using defaults',
+        name: _logTag,
+        level: 900,
+        error: e,
+        stackTrace: stack,
+      );
+    }
+  }
+
+  void _applySettings(AudioSettings settings) {
+    _isBgmEnabled = settings.bgmEnabled;
+    _isSfxEnabled = settings.sfxEnabled;
+    _bgmVolume = settings.bgmVolume;
+    _sfxVolume = settings.sfxVolume;
+    _customBgmPath = settings.customTrackPath;
+    _customBgmName = settings.customTrackTitle;
+    _selectedTrackIndex = settings.selectedTrackIndex;
+  }
+
+  /// Persists the current settings immediately. Errors are logged, never
+  /// thrown (setters fire-and-forget this via the debounce).
+  Future<void> saveSettings({Directory? directory}) async {
+    try {
+      final dir = directory ?? await _settingsDirectory();
+      await currentSettings.writeToFile(File('${dir.path}/$settingsFileName'));
+    } catch (e, stack) {
+      developer.log(
+        'Failed to save audio settings',
+        name: _logTag,
+        level: 1000,
+        error: e,
+        stackTrace: stack,
+      );
+    }
+  }
+
+  /// Debounced save after a settings change. Skipped until settings have
+  /// been loaded once, so an early toggle cannot overwrite the persisted
+  /// file before [loadSettings] has read it.
+  void _scheduleSave() {
+    if (!_settingsLoaded) {
+      _log('Settings not loaded yet; deferring save', level: 500);
+      return;
+    }
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 300), () {
+      unawaited(saveSettings());
+    });
   }
 
   void _generateSoundEffects() {
@@ -127,7 +450,16 @@ class AudioManager {
         await file2.writeAsBytes(_generateArcadeZenWav(), flush: true);
       }
       _presetTrackPaths[2] = file2.path;
-    } catch (_) {}
+    } catch (e, stack) {
+      // Not fatal: startBgm falls back to in-memory playback.
+      developer.log(
+        'Failed to cache preset BGM tracks',
+        name: _logTag,
+        level: 900,
+        error: e,
+        stackTrace: stack,
+      );
+    }
   }
 
   // --- Sound Effects Playback ---
@@ -136,11 +468,20 @@ class AudioManager {
     if (!_isSfxEnabled) return;
     try {
       final bytes = _sfxCache[effect];
-      if (bytes != null) {
-        await _sfxPlayer.stop();
-        await _sfxPlayer.play(BytesSource(bytes));
+      if (bytes == null) {
+        _log('SFX $effect not cached (init pending/failed)', level: 500);
+        return;
       }
-    } catch (_) {}
+      // Next pool player round-robin; no stop(), so overlapping effects
+      // ring out instead of cutting each other off. Reusing a player that
+      // is still playing restarts it, which only happens after 4 rapid
+      // effects.
+      final player = _sfxPool[_sfxPoolCursor];
+      _sfxPoolCursor = (_sfxPoolCursor + 1) % _sfxPool.length;
+      await player.play(BytesSource(bytes), volume: _sfxVolume);
+    } catch (e) {
+      _log('Failed to play SFX $effect', error: e, level: 900);
+    }
   }
 
   Future<void> playButtonTap() async {
@@ -175,12 +516,20 @@ class AudioManager {
       if (!_isInitialized) {
         await init();
       }
+      if (!_isBgmEnabled) return; // Disabled while init was in flight.
 
       if (_customBgmPath != null && File(_customBgmPath!).existsSync()) {
         await _bgmPlayer.play(DeviceFileSource(_customBgmPath!));
       } else {
-        final trackPath = _presetTrackPaths[_selectedTrackIndex] ??
-            _presetTrackPaths[0];
+        if (_customBgmPath != null) {
+          _log(
+            'Custom BGM file missing ($_customBgmPath); '
+            'playing built-in track',
+            level: 900,
+          );
+        }
+        final trackPath =
+            _presetTrackPaths[_selectedTrackIndex] ?? _presetTrackPaths[0];
         if (trackPath != null && File(trackPath).existsSync()) {
           await _bgmPlayer.play(DeviceFileSource(trackPath));
         } else {
@@ -189,74 +538,150 @@ class AudioManager {
           await _bgmPlayer.play(BytesSource(wavBytes));
         }
       }
-    } catch (_) {}
+    } catch (e, stack) {
+      developer.log(
+        'Failed to start BGM',
+        name: _logTag,
+        level: 900,
+        error: e,
+        stackTrace: stack,
+      );
+    }
   }
 
   Future<void> pauseBgm() async {
     try {
       await _bgmPlayer.pause();
-    } catch (_) {}
+    } catch (e) {
+      _log('Failed to pause BGM', error: e, level: 900);
+    }
   }
 
   Future<void> resumeBgm() async {
     if (!_isBgmEnabled) return;
     try {
       await _bgmPlayer.resume();
-    } catch (_) {}
+    } catch (e) {
+      _log('Failed to resume BGM', error: e, level: 900);
+    }
   }
 
   Future<void> setBgmEnabled(bool enabled) async {
     _isBgmEnabled = enabled;
+    _scheduleSave();
     if (enabled) {
       await startBgm();
     } else {
-      await _bgmPlayer.stop();
+      try {
+        await _bgmPlayer.stop();
+      } catch (e) {
+        _log('Failed to stop BGM', error: e, level: 900);
+      }
     }
   }
 
   void setSfxEnabled(bool enabled) {
     _isSfxEnabled = enabled;
+    _scheduleSave();
   }
 
   Future<void> setBgmVolume(double vol) async {
     _bgmVolume = vol.clamp(0.0, 1.0);
-    await _bgmPlayer.setVolume(_bgmVolume);
+    _scheduleSave();
+    try {
+      await _bgmPlayer.setVolume(_bgmVolume);
+    } catch (e) {
+      _log('Failed to set BGM volume', error: e, level: 900);
+    }
   }
 
   void setSfxVolume(double vol) {
     _sfxVolume = vol.clamp(0.0, 1.0);
-    _sfxPlayer.setVolume(_sfxVolume);
+    _scheduleSave();
+    for (final player in _sfxPool) {
+      unawaited(
+        player.setVolume(_sfxVolume).catchError((Object e) {
+          _log('Failed to set SFX volume', error: e, level: 900);
+        }),
+      );
+    }
   }
 
   Future<void> selectPresetTrack(int index) async {
     _selectedTrackIndex = index.clamp(0, presetTrackNames.length - 1);
     _customBgmPath = null;
     _customBgmName = null;
+    _scheduleSave();
     if (_isBgmEnabled) {
-      await _bgmPlayer.stop();
+      try {
+        await _bgmPlayer.stop();
+      } catch (e) {
+        _log('Failed to stop BGM before track switch', error: e, level: 900);
+      }
       await startBgm();
     }
   }
 
-  /// Allows user to pick any MP3/WAV/M4A file from phone storage
+  /// Allows user to pick any MP3/WAV/M4A file from phone storage.
+  ///
+  /// The picked file is copied into the app files directory when possible:
+  /// file_picker typically returns a cache copy the OS may clear, which
+  /// would make the persisted custom-track path dangle. If the copy fails,
+  /// the original path is kept (and the missing-file fallback on load
+  /// covers it disappearing later).
   Future<bool> pickCustomAudioFromStorage() async {
     try {
-      final files = await FilePicker.pickFiles(
-        type: FileType.audio,
-      );
+      final files = await FilePicker.pickFiles(type: FileType.audio);
 
       if (files.isNotEmpty && files.first.path != null) {
-        _customBgmPath = files.first.path;
+        final pickedPath = files.first.path!;
+        _customBgmPath = await _copyCustomTrackIntoAppDir(pickedPath);
         _customBgmName = files.first.name;
-        _selectedTrackIndex = 99; // Flag for custom
+        _selectedTrackIndex = customTrackIndex;
+        _scheduleSave();
         if (_isBgmEnabled) {
           await _bgmPlayer.stop();
           await _bgmPlayer.play(DeviceFileSource(_customBgmPath!));
         }
         return true;
       }
-    } catch (_) {}
+    } catch (e, stack) {
+      developer.log(
+        'Failed to pick custom audio',
+        name: _logTag,
+        level: 900,
+        error: e,
+        stackTrace: stack,
+      );
+    }
     return false;
+  }
+
+  Future<String> _copyCustomTrackIntoAppDir(String sourcePath) async {
+    try {
+      final dir = await _settingsDirectory();
+      await dir.create(recursive: true);
+      final dot = sourcePath.lastIndexOf('.');
+      final candidate = dot >= 0 ? sourcePath.substring(dot) : '';
+      final ext =
+          (candidate.length <= 6 &&
+              !candidate.contains('/') &&
+              !candidate.contains(r'\'))
+          ? candidate
+          : '';
+      final dest = File('${dir.path}/uno_custom_bgm$ext');
+      if (dest.path == sourcePath) return sourcePath;
+      await File(sourcePath).copy(dest.path);
+      _log('Copied custom BGM into app files: ${dest.path}', level: 500);
+      return dest.path;
+    } catch (e) {
+      _log(
+        'Could not copy custom BGM into app files; keeping picked path',
+        error: e,
+        level: 900,
+      );
+      return sourcePath;
+    }
   }
 
   // --- Procedural 16-bit PCM WAV Synthesizers ---
@@ -269,8 +694,8 @@ class AudioManager {
     byteData.setUint8(2, 0x46); // F
     byteData.setUint8(3, 0x46); // F
     byteData.setUint32(4, 36 + samples.length * 2, Endian.little);
-    byteData.setUint8(8, 0x57);  // W
-    byteData.setUint8(9, 0x41);  // A
+    byteData.setUint8(8, 0x57); // W
+    byteData.setUint8(9, 0x41); // A
     byteData.setUint8(10, 0x56); // V
     byteData.setUint8(11, 0x45); // E
     // fmt subchunk
@@ -279,8 +704,8 @@ class AudioManager {
     byteData.setUint8(14, 0x74); // t
     byteData.setUint8(15, 0x20); // ' '
     byteData.setUint32(16, 16, Endian.little); // subchunk1 size
-    byteData.setUint16(20, 1, Endian.little);  // PCM format
-    byteData.setUint16(22, 1, Endian.little);  // Mono
+    byteData.setUint16(20, 1, Endian.little); // PCM format
+    byteData.setUint16(22, 1, Endian.little); // Mono
     byteData.setUint32(24, sampleRate, Endian.little);
     byteData.setUint32(28, sampleRate * 2, Endian.little); // Byte rate
     byteData.setUint16(32, 2, Endian.little); // Block align
@@ -316,7 +741,6 @@ class AudioManager {
     }
     return _createWav(sampleRate, samples);
   }
-
 
   // 2. Countdown Tick: Crisp clean pulse (80ms)
   static Uint8List _generateCountdownTickWav() {
@@ -433,7 +857,8 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final tone = (sin(2 * pi * 1200 * t) + sin(2 * pi * 400 * t)) * exp(-t * 30);
+      final tone =
+          (sin(2 * pi * 1200 * t) + sin(2 * pi * 400 * t)) * exp(-t * 30);
       samples.add((tone * 25000).toInt());
     }
     return _createWav(sampleRate, samples);
@@ -465,9 +890,13 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final noteIndex = ((t / duration) * freqs.length).floor().clamp(0, freqs.length - 1);
+      final noteIndex = ((t / duration) * freqs.length).floor().clamp(
+        0,
+        freqs.length - 1,
+      );
       final noteTime = t - (noteIndex * duration / freqs.length);
-      final tone = sin(2 * pi * freqs[noteIndex] * noteTime) * exp(-noteTime * 18);
+      final tone =
+          sin(2 * pi * freqs[noteIndex] * noteTime) * exp(-noteTime * 18);
       samples.add((tone * 22000).toInt());
     }
     return _createWav(sampleRate, samples);
@@ -482,9 +911,10 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final tone = (sin(2 * pi * 880 * t) +
-                    sin(2 * pi * 1760 * t) * 0.4 +
-                    sin(2 * pi * 2640 * t) * 0.2) *
+      final tone =
+          (sin(2 * pi * 880 * t) +
+              sin(2 * pi * 1760 * t) * 0.4 +
+              sin(2 * pi * 2640 * t) * 0.2) *
           exp(-t * 9);
       samples.add((tone * 26000).toInt());
     }
@@ -509,7 +939,8 @@ class AudioManager {
         tone = sin(2 * pi * 783.99 * (t - 0.4)); // G5
       } else {
         final tEnd = t - 0.6;
-        tone = (sin(2 * pi * 1046.50 * tEnd) +
+        tone =
+            (sin(2 * pi * 1046.50 * tEnd) +
                 sin(2 * pi * 1318.51 * tEnd) * 0.5) *
             exp(-tEnd * 4); // C6 chord
       }
@@ -600,7 +1031,10 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final chordIndex = ((t / duration) * chords.length).floor().clamp(0, chords.length - 1);
+      final chordIndex = ((t / duration) * chords.length).floor().clamp(
+        0,
+        chords.length - 1,
+      );
       final chord = chords[chordIndex];
       final chordT = t % (duration / chords.length);
 
@@ -631,7 +1065,10 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final chordIdx = ((t / duration) * arpeggios.length).floor().clamp(0, arpeggios.length - 1);
+      final chordIdx = ((t / duration) * arpeggios.length).floor().clamp(
+        0,
+        arpeggios.length - 1,
+      );
       final notes = arpeggios[chordIdx];
       final noteIdx = (((t * 2) % 4)).floor().clamp(0, notes.length - 1);
       final noteFreq = notes[noteIdx];
@@ -655,11 +1092,15 @@ class AudioManager {
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      final stepIdx = ((t / duration) * melody.length).floor().clamp(0, melody.length - 1);
+      final stepIdx = ((t / duration) * melody.length).floor().clamp(
+        0,
+        melody.length - 1,
+      );
       final freq = melody[stepIdx];
       final stepT = t % (duration / melody.length);
 
-      final bell = (sin(2 * pi * freq * t) + sin(2 * pi * freq * 2 * t) * 0.3) *
+      final bell =
+          (sin(2 * pi * freq * t) + sin(2 * pi * freq * 2 * t) * 0.3) *
           exp(-stepT * 5.0);
       final val = (bell * 12000).toInt();
       samples.add(val);
@@ -667,8 +1108,24 @@ class AudioManager {
     return _createWav(sampleRate, samples);
   }
 
+  /// Releases all players (BGM + SFX pool) and cancels any pending
+  /// settings save. The singleton's players cannot be reused afterwards,
+  /// so this is for app teardown/tests, not routine screen disposal.
   void dispose() {
-    _bgmPlayer.dispose();
-    _sfxPlayer.dispose();
+    _saveDebounce?.cancel();
+    _saveDebounce = null;
+    _isInitialized = false;
+    unawaited(
+      _bgmPlayer.dispose().catchError((Object e) {
+        _log('Failed to dispose BGM player', error: e, level: 900);
+      }),
+    );
+    for (final player in _sfxPool) {
+      unawaited(
+        player.dispose().catchError((Object e) {
+          _log('Failed to dispose SFX player', error: e, level: 900);
+        }),
+      );
+    }
   }
 }

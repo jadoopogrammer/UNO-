@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../theme/game_colors.dart';
 
@@ -32,7 +32,7 @@ class HeroUnoEmblemWidget extends StatelessWidget {
             Transform(
               alignment: Alignment.bottomCenter,
               transform: Matrix4.identity()
-                ..translate(-52.0, 12.0)
+                ..translateByDouble(-52.0, 12.0, 0, 1)
                 ..rotateZ(-0.45),
               child: _buildFannedCard(
                 cardColor: GameColors.blue,
@@ -45,7 +45,7 @@ class HeroUnoEmblemWidget extends StatelessWidget {
             Transform(
               alignment: Alignment.bottomCenter,
               transform: Matrix4.identity()
-                ..translate(-26.0, 5.0)
+                ..translateByDouble(-26.0, 5.0, 0, 1)
                 ..rotateZ(-0.22),
               child: _buildFannedCard(
                 cardColor: GameColors.yellow,
@@ -58,7 +58,7 @@ class HeroUnoEmblemWidget extends StatelessWidget {
             Transform(
               alignment: Alignment.bottomCenter,
               transform: Matrix4.identity()
-                ..translate(26.0, 5.0)
+                ..translateByDouble(26.0, 5.0, 0, 1)
                 ..rotateZ(0.22),
               child: _buildFannedCard(
                 cardColor: GameColors.green,
@@ -71,7 +71,7 @@ class HeroUnoEmblemWidget extends StatelessWidget {
             Transform(
               alignment: Alignment.bottomCenter,
               transform: Matrix4.identity()
-                ..translate(52.0, 12.0)
+                ..translateByDouble(52.0, 12.0, 0, 1)
                 ..rotateZ(0.45),
               child: _buildFannedCard(
                 cardColor: GameColors.red,
@@ -84,7 +84,7 @@ class HeroUnoEmblemWidget extends StatelessWidget {
             Transform(
               alignment: Alignment.center,
               transform: Matrix4.identity()
-                ..translate(0.0, -4.0)
+                ..translateByDouble(0.0, -4.0, 0, 1)
                 ..rotateZ(0.12),
               child: Container(
                 width: 78,

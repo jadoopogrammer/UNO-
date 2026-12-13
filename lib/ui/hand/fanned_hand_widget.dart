@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../models/card_color.dart';
 import '../../models/uno_card.dart';
@@ -17,6 +17,26 @@ class FannedHandWidget extends StatefulWidget {
   final int? visibleCount;
   final bool isFaceDown;
 
+  /// When non-null, the local player drew this card and may play ONLY
+  /// it (or PASS): it is highlighted, every other card is non-playable.
+  final String? drawnCardId;
+
+  /// Force-play-drawn: the drawn card MUST be played (no PASS).
+  final bool drawnCardMustPlay;
+
+  /// Cards glowing for an out-of-turn affordance: an identical
+  /// Jump-In card, or eligible Skip/Reverse reaction cards. A single
+  /// tap on one fires [onHighlightedCardTap] immediately.
+  final Set<String> highlightedCardIds;
+  final ValueChanged<UnoCard>? onHighlightedCardTap;
+
+  /// Selection lifted to the parent (Double Play PLAY PAIR button).
+  final ValueChanged<String?>? onSelectionChanged;
+
+  /// Snackbar text when a non-playable card is tapped in a special
+  /// state (reaction pending, waiting, ...). Null = default text.
+  final String? blockedTapMessage;
+
   const FannedHandWidget({
     super.key,
     required this.cards,
@@ -27,6 +47,12 @@ class FannedHandWidget extends StatefulWidget {
     required this.onPlayCard,
     this.visibleCount,
     this.isFaceDown = false,
+    this.drawnCardId,
+    this.drawnCardMustPlay = false,
+    this.highlightedCardIds = const {},
+    this.onHighlightedCardTap,
+    this.onSelectionChanged,
+    this.blockedTapMessage,
   });
 
   @override
@@ -36,9 +62,35 @@ class FannedHandWidget extends StatefulWidget {
 class _FannedHandWidgetState extends State<FannedHandWidget> {
   String? _selectedCardId;
 
+  /// Selection that is still valid: a card selected before drawing must
+  /// not stay selected (or show FLICK TO PLAY) once only the drawn card
+  /// may be played.
+  @override
+  void didUpdateWidget(FannedHandWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Selected card left the hand (pair play, hand swap, ...): drop
+    // the stale selection so FLICK TO PLAY cannot target a ghost.
+    if (_selectedCardId != null &&
+        !widget.cards.any((c) => c.id == _selectedCardId)) {
+      _selectedCardId = null;
+    }
+  }
+
+  String? get _effectiveSelectedCardId {
+    if (widget.drawnCardId != null && _selectedCardId != widget.drawnCardId) {
+      return null;
+    }
+    return _selectedCardId;
+  }
+
   bool _isCardPlayable(UnoCard card) {
     if (widget.isFaceDown) return false;
+    // Glowing Jump-In / reaction cards are tappable out of turn.
+    if (widget.highlightedCardIds.contains(card.id)) return true;
     if (!widget.isMyTurn) return false;
+
+    // Drawn-card pending: only the drawn card is playable.
+    if (widget.drawnCardId != null) return card.id == widget.drawnCardId;
 
     // Stacking penalty active
     if (widget.pendingPenalty > 0) {
@@ -71,29 +123,46 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
     return false;
   }
 
+  void _setSelected(String? cardId) {
+    setState(() => _selectedCardId = cardId);
+    widget.onSelectionChanged?.call(cardId);
+  }
+
   void _handleCardTap(UnoCard card) {
+    // Jump-In / reaction: one tap on the glowing card acts at once.
+    if (widget.highlightedCardIds.contains(card.id) &&
+        widget.onHighlightedCardTap != null) {
+      widget.onHighlightedCardTap!(card);
+      _setSelected(null);
+      return;
+    }
     if (!_isCardPlayable(card)) {
       ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: GameColors.redDark,
           content: Text(
-            'Cannot play this card! Match color, number, or play Wild.',
+            widget.blockedTapMessage ??
+                (widget.drawnCardId != null
+                    ? (widget.drawnCardMustPlay
+                          ? 'Must play the drawn card!'
+                          : 'Play the drawn card or tap PASS.')
+                    : 'Cannot play this card! Match color, number, or play Wild.'),
           ),
-          duration: Duration(milliseconds: 900),
+          duration: const Duration(milliseconds: 900),
           behavior: SnackBarBehavior.floating,
         ),
       );
       return;
     }
 
-    if (_selectedCardId == card.id) {
+    if (_effectiveSelectedCardId == card.id) {
       // Double tap -> Play immediately
       widget.onPlayCard(card);
-      setState(() => _selectedCardId = null);
+      _setSelected(null);
     } else {
       // First tap -> Select & elevate
-      setState(() => _selectedCardId = card.id);
+      _setSelected(card.id);
     }
   }
 
@@ -140,13 +209,17 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
     }
     final totalWidth = count > 1 ? (count - 1) * step + cardWidth : cardWidth;
 
-    // Build card items with selected card painted last so it stays on top
+    // Build card items with selected/drawn card painted last so it
+    // stays on top of the fan.
     final cardWidgets = <Widget>[];
-    int? selectedIndex;
 
+    final liftedIds = <String>{
+      ?_effectiveSelectedCardId,
+      ?widget.drawnCardId,
+      ...widget.highlightedCardIds,
+    };
     for (int i = 0; i < count; i++) {
-      if (displayCards[i].id == _selectedCardId) {
-        selectedIndex = i;
+      if (liftedIds.contains(displayCards[i].id)) {
         continue;
       }
       cardWidgets.add(
@@ -162,11 +235,12 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
       );
     }
 
-    if (selectedIndex != null) {
+    for (int i = 0; i < count; i++) {
+      if (!liftedIds.contains(displayCards[i].id)) continue;
       cardWidgets.add(
         _buildCardItem(
-          card: displayCards[selectedIndex],
-          index: selectedIndex,
+          card: displayCards[i],
+          index: i,
           count: count,
           step: step,
           cardWidth: cardWidth,
@@ -236,10 +310,16 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
                   ],
                 ),
               ),
-              if (widget.isMyTurn)
-                const Expanded(
+              if (widget.isMyTurn || widget.highlightedCardIds.isNotEmpty)
+                Expanded(
                   child: Text(
-                    'YOUR TURN',
+                    widget.highlightedCardIds.isNotEmpty && !widget.isMyTurn
+                        ? '⚡ TAP THE GLOWING CARD'
+                        : widget.drawnCardId != null
+                        ? (widget.drawnCardMustPlay
+                              ? 'MUST PLAY DRAWN!'
+                              : 'PLAY DRAWN OR PASS')
+                        : 'YOUR TURN',
                     textAlign: TextAlign.end,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -275,19 +355,19 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
         // FLICK TO PLAY button placed directly BELOW the hand cards
         AnimatedCrossFade(
           duration: const Duration(milliseconds: 200),
-          crossFadeState: _selectedCardId != null
+          crossFadeState: _effectiveSelectedCardId != null
               ? CrossFadeState.showFirst
               : CrossFadeState.showSecond,
           firstChild: Padding(
             padding: const EdgeInsets.only(top: 8),
             child: GestureDetector(
               onTap: () {
-                if (_selectedCardId != null) {
+                if (_effectiveSelectedCardId != null) {
                   final card = displayCards.firstWhere(
-                    (c) => c.id == _selectedCardId,
+                    (c) => c.id == _effectiveSelectedCardId,
                   );
                   widget.onPlayCard(card);
-                  setState(() => _selectedCardId = null);
+                  _setSelected(null);
                 }
               },
               child: Container(
@@ -369,7 +449,7 @@ class _FannedHandWidgetState extends State<FannedHandWidget> {
       child: Transform(
         alignment: Alignment.bottomCenter,
         transform: Matrix4.identity()
-          ..translate(0.0, verticalOffset)
+          ..translateByDouble(0.0, verticalOffset, 0, 1)
           ..rotateZ(angle),
         child: TweenAnimationBuilder<double>(
           key: ValueKey(card.id),

@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/connection_mode.dart';
@@ -42,6 +43,25 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
   List<HotspotDevice> _hotspotDevices = [];
   List<BluetoothPeer> _bluetoothPeers = [];
   bool _isScanningPeers = false;
+
+  /// Typed Bluetooth state for the paired-device list (M-06/M-09):
+  /// null until the first check completes. Each status gets its own
+  /// explanation/action in the UI instead of one generic empty list.
+  HardwareStatus? _bluetoothStatus;
+  String? _bluetoothMessage;
+  bool _bluetoothPermissionRequested = false;
+
+  /// True once the match has started and this screen hands the running
+  /// server to the GameScreen; dispose() must not stop it then.
+  bool _handedOffToGame = false;
+
+  String get _modeTag => switch (widget.connectionMode) {
+    ConnectionMode.hotspot => 'HOTSPOT MODE',
+    ConnectionMode.wifi => 'WI-FI MODE',
+    // Honest label: Bluetooth tethering creates the network; the game
+    // does not travel directly over Bluetooth.
+    ConnectionMode.bluetooth => 'BLUETOOTH TETHERING',
+  };
 
   @override
   void initState() {
@@ -119,7 +139,12 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      developer.log(
+        'local IP lookup failed, using fallback: $e',
+        name: 'uno.hostWaitingRoom',
+      );
+    }
 
     if (mounted) {
       if (widget.connectionMode == ConnectionMode.hotspot) {
@@ -134,25 +159,84 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
 
   Future<void> _fetchDetectedDevices() async {
     if (_isScanningPeers) return;
-    _isScanningPeers = true;
 
+    if (widget.connectionMode == ConnectionMode.bluetooth) {
+      // Ask for the Bluetooth permission once, before the first
+      // paired-device list; the periodic refresh afterwards must not
+      // re-prompt (the SCAN / Retry buttons request again explicitly).
+      await _refreshBluetoothPeers(
+        requestPermission: !_bluetoothPermissionRequested,
+      );
+      return;
+    }
+
+    _isScanningPeers = true;
     try {
       if (widget.connectionMode == ConnectionMode.hotspot) {
         final devices = await HardwareManager.getHotspotDevices();
         if (mounted) {
           setState(() => _hotspotDevices = devices);
         }
-      } else if (widget.connectionMode == ConnectionMode.bluetooth) {
-        final peers = await HardwareManager.getPairedBluetoothDevices();
-        if (mounted) {
-          setState(() => _bluetoothPeers = peers);
-        }
       }
     } catch (_) {
     } finally {
-      if (mounted) {
-        setState(() => _isScanningPeers = false);
+      _isScanningPeers = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Loads the paired Bluetooth devices with typed status handling.
+  /// With [requestPermission], the runtime permission is requested
+  /// first (before showing the list); a denial is shown as its own
+  /// state with an Open Settings action rather than an empty list.
+  Future<void> _refreshBluetoothPeers({bool requestPermission = false}) async {
+    if (_isScanningPeers) return;
+    _isScanningPeers = true;
+    if (mounted) setState(() {});
+
+    try {
+      HardwareStatus status;
+      if (requestPermission) {
+        _bluetoothPermissionRequested = true;
+        status = await HardwareManager.requestBluetoothPermissions();
+        if (status == HardwareStatus.ok) {
+          // Permission granted is not the same as Bluetooth on.
+          status = await HardwareManager.bluetoothStatus();
+        }
+      } else {
+        // Periodic refresh never prompts, but re-checking the status
+        // lets the UI recover by itself when the user turns Bluetooth
+        // on or grants the permission in Settings.
+        status = await HardwareManager.bluetoothStatus();
       }
+
+      if (status == HardwareStatus.ok) {
+        final result = await HardwareManager.pairedBluetoothDevices();
+        if (mounted) {
+          setState(() {
+            _bluetoothStatus = result.status;
+            _bluetoothMessage = result.message;
+            _bluetoothPeers = result.value ?? const [];
+          });
+        }
+      } else if (mounted) {
+        setState(() {
+          _bluetoothStatus = status;
+          _bluetoothMessage = null;
+          _bluetoothPeers = const [];
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _bluetoothStatus = HardwareStatus.error;
+          _bluetoothMessage = e.toString();
+          _bluetoothPeers = const [];
+        });
+      }
+    } finally {
+      _isScanningPeers = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -168,6 +252,7 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
       if (!mounted) return;
       setState(() {});
     });
+    if (mounted) setState(() {});
   }
 
   @override
@@ -175,7 +260,12 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
     HardwareManager.releaseMulticastLock();
     _hardwareCheckTimer?.cancel();
     _serverSub?.cancel();
-    _server.stop();
+    // Starting the match replaces this screen with the GameScreen,
+    // which keeps using this server — only stop it when the host
+    // actually leaves the waiting room.
+    if (!_handedOffToGame) {
+      _server.stop();
+    }
     super.dispose();
   }
 
@@ -327,6 +417,7 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
 
     final success = _server.startMatch();
     if (success) {
+      _handedOffToGame = true;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => GameScreen(
@@ -379,7 +470,13 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
                 ],
               ),
               GestureDetector(
-                onTap: _fetchDetectedDevices,
+                onTap: () {
+                  if (widget.connectionMode == ConnectionMode.bluetooth) {
+                    _refreshBluetoothPeers(requestPermission: true);
+                  } else {
+                    _fetchDetectedDevices();
+                  }
+                },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -579,7 +676,79 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
                   }),
             ],
           ] else if (widget.connectionMode == ConnectionMode.bluetooth) ...[
-            if (_bluetoothPeers.isEmpty) ...[
+            if (_bluetoothStatus == HardwareStatus.noPermission) ...[
+              _buildBluetoothStateBox(
+                icon: Icons.bluetooth_disabled,
+                message:
+                    'Bluetooth permission is not granted, so paired '
+                    'devices cannot be listed. Allow the Bluetooth '
+                    'permission for UNO Master, then try again. '
+                    '(Bluetooth is only used for tethering assist — '
+                    'the game connects over the tethering network.)',
+                actions: [
+                  _bluetoothActionButton(
+                    label: 'OPEN SETTINGS',
+                    icon: Icons.settings,
+                    onPressed: HardwareManager.openBluetoothSettings,
+                  ),
+                  _bluetoothActionButton(
+                    label: 'RETRY',
+                    icon: Icons.refresh,
+                    onPressed: () =>
+                        _refreshBluetoothPeers(requestPermission: true),
+                  ),
+                ],
+              ),
+            ] else if (_bluetoothStatus == HardwareStatus.unsupported) ...[
+              _buildBluetoothStateBox(
+                icon: Icons.bluetooth_disabled,
+                message:
+                    'Bluetooth is not supported on this device, so '
+                    'Bluetooth tethering assist is unavailable. Host '
+                    'with Personal Hotspot or Local Wi-Fi instead.',
+                actions: const [],
+              ),
+            ] else if (_bluetoothStatus == HardwareStatus.error) ...[
+              _buildBluetoothStateBox(
+                icon: Icons.error_outline,
+                message:
+                    'Could not read paired Bluetooth devices'
+                    '${_bluetoothMessage != null ? ': $_bluetoothMessage' : ''}. '
+                    'You can still host: enable Bluetooth tethering '
+                    'in settings and share the room code.',
+                actions: [
+                  _bluetoothActionButton(
+                    label: 'RETRY',
+                    icon: Icons.refresh,
+                    onPressed: () =>
+                        _refreshBluetoothPeers(requestPermission: true),
+                  ),
+                ],
+              ),
+            ] else if (_bluetoothStatus == HardwareStatus.unknown) ...[
+              _buildBluetoothStateBox(
+                icon: Icons.bluetooth_disabled,
+                message:
+                    'Bluetooth appears to be off. Turn Bluetooth on, '
+                    'pair the phones, then enable "Bluetooth '
+                    'Tethering" in Hotspot & tethering settings — '
+                    'the game connects over that tethering network, '
+                    'not directly over Bluetooth.',
+                actions: [
+                  _bluetoothActionButton(
+                    label: 'OPEN SETTINGS',
+                    icon: Icons.settings,
+                    onPressed: HardwareManager.openBluetoothSettings,
+                  ),
+                  _bluetoothActionButton(
+                    label: 'RETRY',
+                    icon: Icons.refresh,
+                    onPressed: () =>
+                        _refreshBluetoothPeers(requestPermission: true),
+                  ),
+                ],
+              ),
+            ] else if (_bluetoothPeers.isEmpty) ...[
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -596,7 +765,7 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'No paired Bluetooth devices found.\nPair phones in Android Bluetooth Settings, then turn on "Bluetooth Tethering" in Hotspot settings!',
+                        'No paired Bluetooth devices found.\nPair phones in Android Bluetooth Settings, then turn on "Bluetooth Tethering" in Hotspot settings so they can join over the tethering network!',
                         style: TextStyle(
                           color: Colors.white60,
                           fontSize: 11,
@@ -674,6 +843,15 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
                   ),
                 );
               }),
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Text(
+                  'Paired is not the same as joined: friends connect '
+                  'over the Bluetooth tethering network and enter the '
+                  'room code to join this room.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+              ),
             ],
           ] else ...[
             // Wi-Fi Mode
@@ -763,6 +941,146 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
     );
   }
 
+  Widget _buildBluetoothStateBox({
+    required IconData icon,
+    required String message,
+    required List<Widget> actions,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: GameColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: GameColors.blue.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, color: GameColors.blueLight, size: 18),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, runSpacing: 8, children: actions),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _bluetoothActionButton({
+    required String label,
+    required IconData icon,
+    required VoidCallback onPressed,
+  }) {
+    return ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: GameColors.blue,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      icon: Icon(icon, size: 14),
+      label: Text(
+        label,
+        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+      ),
+      onPressed: onPressed,
+    );
+  }
+
+  /// Prominent room code (M-17): big gold digits the host reads out /
+  /// shares; guests must enter it to join. Tap to copy.
+  Widget _buildRoomCodeCard() {
+    final roomCode = _server.roomCode;
+    return GestureDetector(
+      onTap: () {
+        Clipboard.setData(ClipboardData(text: roomCode));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Room code copied!'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+      },
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(top: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [GameColors.surfaceElevated, GameColors.surfaceDark],
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: GameColors.gold.withValues(alpha: 0.65),
+            width: 1.6,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: GameColors.gold.withValues(alpha: 0.25),
+              blurRadius: 18,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.pin, color: GameColors.gold, size: 16),
+                SizedBox(width: 6),
+                Text(
+                  'ROOM CODE',
+                  style: TextStyle(
+                    color: GameColors.goldLight,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 2.4,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              roomCode,
+              style: const TextStyle(
+                color: GameColors.gold,
+                fontSize: 44,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 10,
+                fontFamily: GameColors.serif,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Share this code — friends enter it when joining. Tap to copy.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final players = _server.players;
@@ -799,14 +1117,21 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
       case ConnectionMode.bluetooth:
         modeColor = GameColors.blue;
         modeIcon = Icons.bluetooth;
-        modeTitle = 'BLUETOOTH P2P HOST';
+        modeTitle = 'BLUETOOTH TETHERING HOST';
         modeGuidance = _isHardwareReady
-            ? 'Bluetooth is ON. For multiplayer, enable "Bluetooth Tethering" in settings so nearby paired phones can connect!'
-            : 'Bluetooth is currently OFF! Tap below to turn on Bluetooth.';
+            ? 'Bluetooth is ON. Enable "Bluetooth Tethering" so paired '
+                  'phones join over the tethering network — the game '
+                  'connects over that network, not directly over '
+                  'Bluetooth. Share the room code below.'
+            : 'Bluetooth is currently OFF! Tap below to turn on '
+                  'Bluetooth, pair the phones, then enable Bluetooth '
+                  'tethering.';
         settingsBtnLabel = _isHardwareReady
             ? 'TETHERING SETTINGS'
             : 'TURN ON BLUETOOTH NOW';
-        settingsAction = HardwareManager.openHotspotSettings;
+        settingsAction = _isHardwareReady
+            ? HardwareManager.openHotspotSettings
+            : HardwareManager.openBluetoothSettings;
         break;
     }
 
@@ -823,7 +1148,7 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
           },
         ),
         title: Text(
-          'HOST WAITING ROOM (${widget.connectionMode.shortTag})',
+          'HOST WAITING ROOM ($_modeTag)',
           style: const TextStyle(
             color: Colors.white,
             fontSize: 15,
@@ -1055,7 +1380,10 @@ class _HostWaitingRoomScreenState extends State<HostWaitingRoomScreen> {
                   ),
                 ),
 
-                // 2. Live Detected Network Devices Card
+                // 2. Room code guests must enter to join (M-17)
+                _buildRoomCodeCard(),
+
+                // 3. Live Detected Network Devices Card
                 _buildDetectedDevicesCard(modeColor),
 
                 const SizedBox(height: 16),

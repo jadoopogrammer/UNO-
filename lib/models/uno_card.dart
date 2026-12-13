@@ -39,18 +39,18 @@ class UnoCard {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'color': color.name,
-        'type': type.name,
-        'numberValue': numberValue,
-      };
+    'id': id,
+    'color': color.name,
+    'type': type.name,
+    'numberValue': numberValue,
+  };
 
   factory UnoCard.fromJson(Map<String, dynamic> json) => UnoCard(
-        id: json['id'] as String,
-        color: CardColor.values.byName(json['color'] as String),
-        type: CardType.values.byName(json['type'] as String),
-        numberValue: json['numberValue'] as int?,
-      );
+    id: json['id'] as String,
+    color: CardColor.values.byName(json['color'] as String),
+    type: CardType.values.byName(json['type'] as String),
+    numberValue: json['numberValue'] as int?,
+  );
 
   @override
   bool operator ==(Object other) =>
