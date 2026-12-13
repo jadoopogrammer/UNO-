@@ -1,8 +1,4 @@
-enum ConnectionMode {
-  hotspot,
-  wifi,
-  bluetooth,
-}
+enum ConnectionMode { hotspot, wifi, bluetooth }
 
 extension ConnectionModeExtension on ConnectionMode {
   String get title {
@@ -12,7 +8,7 @@ extension ConnectionModeExtension on ConnectionMode {
       case ConnectionMode.wifi:
         return 'Local Wi-Fi';
       case ConnectionMode.bluetooth:
-        return 'Bluetooth P2P';
+        return 'Bluetooth Tethering Assist';
     }
   }
 
@@ -23,7 +19,7 @@ extension ConnectionModeExtension on ConnectionMode {
       case ConnectionMode.wifi:
         return 'WI-FI MODE';
       case ConnectionMode.bluetooth:
-        return 'BLUETOOTH MODE';
+        return 'BLUETOOTH TETHERING';
     }
   }
 
@@ -34,7 +30,7 @@ extension ConnectionModeExtension on ConnectionMode {
       case ConnectionMode.wifi:
         return 'All players must be connected to the exact same Wi-Fi router.';
       case ConnectionMode.bluetooth:
-        return 'Host & peers connect offline directly via Bluetooth pairing.';
+        return 'Bluetooth tethering creates a local network; the game connects over that network, not directly over Bluetooth.';
     }
   }
 }

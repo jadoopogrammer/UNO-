@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../audio/audio_manager.dart';
 import '../theme/game_colors.dart';
@@ -105,7 +105,7 @@ class _AudioSettingsDialogState extends State<AudioSettingsDialog> {
                   ),
                 ),
                 value: _audio.isBgmEnabled,
-                activeColor: GameColors.gold,
+                activeThumbColor: GameColors.gold,
                 onChanged: (val) async {
                   _audio.playButtonTap();
                   await _audio.setBgmEnabled(val);
@@ -348,7 +348,7 @@ class _AudioSettingsDialogState extends State<AudioSettingsDialog> {
                   style: TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 value: _audio.isSfxEnabled,
-                activeColor: GameColors.goldLight,
+                activeThumbColor: GameColors.goldLight,
                 onChanged: (val) {
                   _audio.playButtonTap();
                   _audio.setSfxEnabled(val);

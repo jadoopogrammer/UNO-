@@ -1,15 +1,15 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:developer' as developer;
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'audio/audio_manager.dart';
 import 'ui/screens/loading_screen.dart';
 import 'ui/theme/game_colors.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Strictly enforce Portrait Mode for ergonomic one-handed mobile play
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
   // Translucent system overlay over the burgundy velvet
   SystemChrome.setSystemUIOverlayStyle(
@@ -21,11 +21,43 @@ void main() async {
     ),
   );
 
-  // Initialize Audio & start soft ambient background music
-  await AudioManager().init();
-  await AudioManager().startBgm();
-
+  // Show the Grand Plaque loading screen immediately; orientation lock and
+  // audio initialization (player setup, SFX/BGM synthesis, settings load)
+  // must not block the first frame.
   runApp(const UnoGameApp());
+
+  // Strictly enforce Portrait Mode for ergonomic one-handed mobile play
+  unawaited(
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp])
+        .catchError((Object e, StackTrace stack) {
+          developer.log(
+            'Failed to lock portrait orientation',
+            name: 'main',
+            level: 900,
+            error: e,
+            stackTrace: stack,
+          );
+        }),
+  );
+
+  // Initialize audio & start soft ambient background music in the
+  // background. AudioManager.init() logs and swallows its own failures
+  // (a later init() call retries); this catch is a safety net so nothing
+  // here can surface as an unhandled async error.
+  unawaited(
+    () async {
+      await AudioManager().init();
+      await AudioManager().startBgm();
+    }().catchError((Object e, StackTrace stack) {
+      developer.log(
+        'Audio initialization failed',
+        name: 'main',
+        level: 1000,
+        error: e,
+        stackTrace: stack,
+      );
+    }),
+  );
 }
 
 class UnoGameApp extends StatelessWidget {

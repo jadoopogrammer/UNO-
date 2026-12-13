@@ -1,4 +1,5 @@
 import 'dart:math';
+
 import '../models/card_color.dart';
 import '../models/card_type.dart';
 import '../models/uno_card.dart';
@@ -22,68 +23,75 @@ class DeckManager {
 
     for (final color in standardColors) {
       // One '0' card per color
-      deck.add(UnoCard(
-        id: 'c_${idCounter++}',
-        color: color,
-        type: CardType.number,
-        numberValue: 0,
-      ));
+      deck.add(
+        UnoCard(
+          id: 'c_${idCounter++}',
+          color: color,
+          type: CardType.number,
+          numberValue: 0,
+        ),
+      );
 
       // Two '1' through '9' cards per color
       for (int i = 1; i <= 9; i++) {
-        deck.add(UnoCard(
-          id: 'c_${idCounter++}',
-          color: color,
-          type: CardType.number,
-          numberValue: i,
-        ));
-        deck.add(UnoCard(
-          id: 'c_${idCounter++}',
-          color: color,
-          type: CardType.number,
-          numberValue: i,
-        ));
+        deck.add(
+          UnoCard(
+            id: 'c_${idCounter++}',
+            color: color,
+            type: CardType.number,
+            numberValue: i,
+          ),
+        );
+        deck.add(
+          UnoCard(
+            id: 'c_${idCounter++}',
+            color: color,
+            type: CardType.number,
+            numberValue: i,
+          ),
+        );
       }
 
       // Two of each action card per color (Skip, Reverse, Draw Two)
       for (int i = 0; i < 2; i++) {
-        deck.add(UnoCard(
-          id: 'c_${idCounter++}',
-          color: color,
-          type: CardType.skip,
-        ));
-        deck.add(UnoCard(
-          id: 'c_${idCounter++}',
-          color: color,
-          type: CardType.reverse,
-        ));
-        deck.add(UnoCard(
-          id: 'c_${idCounter++}',
-          color: color,
-          type: CardType.drawTwo,
-        ));
+        deck.add(
+          UnoCard(id: 'c_${idCounter++}', color: color, type: CardType.skip),
+        );
+        deck.add(
+          UnoCard(id: 'c_${idCounter++}', color: color, type: CardType.reverse),
+        );
+        deck.add(
+          UnoCard(id: 'c_${idCounter++}', color: color, type: CardType.drawTwo),
+        );
       }
     }
 
     // Four Wild cards
     for (int i = 0; i < 4; i++) {
-      deck.add(UnoCard(
-        id: 'c_${idCounter++}',
-        color: CardColor.wild,
-        type: CardType.wild,
-      ));
+      deck.add(
+        UnoCard(
+          id: 'c_${idCounter++}',
+          color: CardColor.wild,
+          type: CardType.wild,
+        ),
+      );
     }
 
     // Four Wild Draw Four cards
     for (int i = 0; i < 4; i++) {
-      deck.add(UnoCard(
-        id: 'c_${idCounter++}',
-        color: CardColor.wild,
-        type: CardType.wildDrawFour,
-      ));
+      deck.add(
+        UnoCard(
+          id: 'c_${idCounter++}',
+          color: CardColor.wild,
+          type: CardType.wildDrawFour,
+        ),
+      );
     }
 
-    assert(deck.length == 108, 'Standard UNO deck must contain exactly 108 cards');
+    assert(
+      deck.length == 108,
+      'Standard UNO deck must contain exactly 108 cards',
+    );
     return deck;
   }
 

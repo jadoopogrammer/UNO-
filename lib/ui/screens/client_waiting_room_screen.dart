@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../models/connection_mode.dart';
 import '../../models/game_state.dart';
@@ -33,10 +33,34 @@ class _ClientWaitingRoomScreenState extends State<ClientWaitingRoomScreen> {
   StreamSubscription<String>? _errorSub;
   GameState? _latestState;
 
+  /// Reconnect UX (M-15), driven by [GameClient.connectionStatus]:
+  /// reconnecting shows "Reconnecting…", and the transition back to
+  /// connected shows "Reconnected" briefly. A wrong-room-code
+  /// rejection (error stream) is shown as a persistent banner instead
+  /// of a snackbar that can be missed.
+  bool _isReconnecting = false;
+  bool _showReconnected = false;
+  String? _fatalError;
+  Timer? _reconnectedTimer;
+  ClientConnectionStatus _lastConnectionStatus =
+      ClientConnectionStatus.disconnected;
+
+  String get _modeTag => switch (widget.connectionMode) {
+    ConnectionMode.hotspot => 'HOTSPOT MODE',
+    ConnectionMode.wifi => 'WI-FI MODE',
+    // Honest label: Bluetooth tethering creates the network; the game
+    // does not travel directly over Bluetooth.
+    ConnectionMode.bluetooth => 'BLUETOOTH TETHERING',
+  };
+
   @override
   void initState() {
     super.initState();
     _latestState = widget.client.currentState;
+    _lastConnectionStatus = widget.client.connectionStatus.value;
+    _isReconnecting =
+        _lastConnectionStatus == ClientConnectionStatus.reconnecting;
+    widget.client.connectionStatus.addListener(_onConnectionStatusChanged);
 
     _clientSub = widget.client.stateStream.listen((state) {
       if (!mounted) return;
@@ -60,17 +84,130 @@ class _ClientWaitingRoomScreenState extends State<ClientWaitingRoomScreen> {
 
     _errorSub = widget.client.errorStream.listen((error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error), backgroundColor: GameColors.red),
-      );
+      final lower = error.toLowerCase();
+      if (lower.contains('room code')) {
+        setState(() {
+          _fatalError =
+              'Wrong room code. Leave this room and rejoin with the '
+              "6-digit code shown on the host's screen.";
+          _isReconnecting = false;
+        });
+      } else if (lower.contains('disconnect') ||
+          lower.contains('reconnect') ||
+          lower.contains('connection')) {
+        // Covered by the connection-status banner; if reconnecting
+        // ultimately fails the client reports it here once the status
+        // is disconnected, which falls through to the snackbar below
+        // on the next error. Show give-up messages immediately:
+        if (widget.client.connectionStatus.value ==
+            ClientConnectionStatus.disconnected) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(error), backgroundColor: GameColors.red),
+          );
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error), backgroundColor: GameColors.red),
+        );
+      }
+    });
+  }
+
+  void _onConnectionStatusChanged() {
+    if (!mounted) return;
+    final status = widget.client.connectionStatus.value;
+    final wasReconnecting =
+        _lastConnectionStatus == ClientConnectionStatus.reconnecting;
+    _lastConnectionStatus = status;
+    setState(() {
+      _isReconnecting = status == ClientConnectionStatus.reconnecting;
+      if (wasReconnecting && status == ClientConnectionStatus.connected) {
+        _showReconnected = true;
+        _reconnectedTimer?.cancel();
+        _reconnectedTimer = Timer(const Duration(seconds: 3), () {
+          if (mounted) setState(() => _showReconnected = false);
+        });
+      } else if (_isReconnecting) {
+        _showReconnected = false;
+      }
     });
   }
 
   @override
   void dispose() {
+    widget.client.connectionStatus.removeListener(_onConnectionStatusChanged);
     _clientSub?.cancel();
     _errorSub?.cancel();
+    _reconnectedTimer?.cancel();
     super.dispose();
+  }
+
+  Widget _buildConnectionBanner() {
+    if (_fatalError != null) {
+      return _banner(
+        icon: Icons.error_outline,
+        color: GameColors.redLight,
+        text: _fatalError!,
+      );
+    }
+    if (_isReconnecting) {
+      return _banner(
+        icon: Icons.sync,
+        color: Colors.amber,
+        text:
+            'Reconnecting… keep the host hotspot / Wi-Fi / Bluetooth '
+            'tethering network on.',
+        showSpinner: true,
+      );
+    }
+    if (_showReconnected) {
+      return _banner(
+        icon: Icons.check_circle,
+        color: GameColors.gold,
+        text: 'Reconnected',
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _banner({
+    required IconData icon,
+    required Color color,
+    required String text,
+    bool showSpinner = false,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: GameColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.7), width: 1.4),
+      ),
+      child: Row(
+        children: [
+          if (showSpinner)
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2, color: color),
+            )
+          else
+            Icon(icon, color: color, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -108,7 +245,7 @@ class _ClientWaitingRoomScreenState extends State<ClientWaitingRoomScreen> {
           },
         ),
         title: Text(
-          'WAITING FOR HOST (${widget.connectionMode.shortTag})',
+          'WAITING FOR HOST ($_modeTag)',
           style: const TextStyle(
             color: Colors.white,
             fontSize: 15,
@@ -156,7 +293,9 @@ class _ClientWaitingRoomScreenState extends State<ClientWaitingRoomScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'CONNECTED TO HOST (${widget.connectionMode.shortTag})',
+                              widget.connectionMode == ConnectionMode.bluetooth
+                                  ? 'CONNECTED VIA BLUETOOTH TETHERING'
+                                  : 'CONNECTED TO HOST ($_modeTag)',
                               style: TextStyle(
                                 color: modeColor,
                                 fontSize: 11,
@@ -179,6 +318,18 @@ class _ClientWaitingRoomScreenState extends State<ClientWaitingRoomScreen> {
                     ],
                   ),
                 ),
+
+                _buildConnectionBanner(),
+
+                if (widget.connectionMode == ConnectionMode.bluetooth) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'You are connected over the Bluetooth tethering '
+                    'network. Bluetooth pairing alone does not carry '
+                    'the game — keep tethering on until the match ends.',
+                    style: TextStyle(color: Colors.white54, fontSize: 11),
+                  ),
+                ],
 
                 const SizedBox(height: 20),
 

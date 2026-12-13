@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/connection_mode.dart';
@@ -71,11 +71,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   @override
   void dispose() {
-    _discoverySub?.cancel();
-    _discovery.stop();
+    _stopScanning();
     _nameController.dispose();
     _ipController.dispose();
     super.dispose();
+  }
+
+  /// Cancels the discovery subscription and stops the discovery sockets /
+  /// probe timers. Safe to call repeatedly; used on dialog close (button
+  /// or barrier tap), on join, and on dispose so scanning never leaks
+  /// past the join flow.
+  void _stopScanning() {
+    _discoverySub?.cancel();
+    _discoverySub = null;
+    _dialogStateSetter = null;
+    _discovery.stop();
   }
 
   void _startScanning([StateSetter? setDialogState]) {
@@ -86,7 +96,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
     if (mounted) setState(() {});
     _dialogStateSetter?.call(() {});
 
+    // Stop any previous scan first: startListening() replaces the socket
+    // and probe timer, so rescanning without stopping leaks the old ones.
     _discoverySub?.cancel();
+    _discovery.stop();
     _discoverySub = _discovery.startListening().listen((room) {
       if (!mounted) return;
       setState(() {
@@ -916,6 +929,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       accentColor: const Color(0xFFF2D38A),
                     ),
 
+                    // Official +4 Challenge (on by default)
+                    _buildRuleToggleTile(
+                      title: '⚖️ Official +4 Challenge',
+                      subtitle: 'Next player may challenge a Wild Draw Four if the player had a card matching the previous color.',
+                      value: tempRules.officialChallengeRule,
+                      onChanged: (val) {
+                        setSheetState(
+                          () => tempRules = tempRules.copyWith(
+                            officialChallengeRule: val,
+                          ),
+                        );
+                      },
+                      accentColor: GameColors.goldLight,
+                    ),
+
                     const SizedBox(height: 10),
 
                     // Rule 5: Turn Timer
@@ -1085,6 +1113,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                       reverseDeflection: false,
                                       forcePlayDrawn: false,
                                       monopolyColor: false,
+                                      officialChallengeRule: true,
                                       turnTimeoutSeconds: 30,
                                       targetScore: 0,
                                     );
@@ -1705,17 +1734,20 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   ),
                   const SizedBox(height: 8),
 
-                  // Mode 3: Bluetooth
+                  // Mode 3: Bluetooth tethering assist. Bluetooth does
+                  // not carry the game directly: tethering creates a
+                  // local network and the game connects over that,
+                  // exactly like a hotspot.
                   _buildModeSelectorTile(
                     setDialogState: setDialogState,
                     mode: ConnectionMode.bluetooth,
-                    title: '3. Bluetooth P2P',
-                    subtitle: 'Connect offline directly via Bluetooth pairing.',
+                    title: '3. Bluetooth Tethering Assist',
+                    subtitle: 'Pair phones, then enable Bluetooth tethering: it creates a local network and the game connects over that network (not directly over Bluetooth).',
                     icon: Icons.bluetooth,
                     accentColor: GameColors.blue,
-                    badge: 'OFFLINE DIRECT',
+                    badge: 'TETHERING',
                     onOpenSettings: HardwareManager.openBluetoothSettings,
-                    settingsLabel: 'Turn On Bluetooth',
+                    settingsLabel: 'Bluetooth Settings',
                   ),
 
                   const SizedBox(height: 16),
@@ -2050,12 +2082,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
   }
 
   // --- 2. JOIN LOCAL GAME DIALOG (ZERO-RAW-IP AUTOMATED SCANNER) ---
-  void _showJoinDialog() {
+  Future<void> _showJoinDialog() async {
     _nameController.text = _playerName;
     _showManualIpEntry = false;
     _startScanning();
 
-    showDialog(
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -2174,7 +2206,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ),
                             const SizedBox(height: 4),
                             const Text(
-                              'Make sure you are connected to the Host\'s Hotspot or Wi-Fi network.',
+                              'Make sure you are connected to the Host\'s Hotspot, Wi-Fi, or Bluetooth tethering network. Bluetooth pairing alone does not carry the game — tethering creates the network the game connects over.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: Colors.white38,
@@ -2204,11 +2236,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                   ),
                                 ),
                                 onPressed: () {
-                                  _connectToHost(
+                                  _promptRoomCodeAndConnect(
                                     '192.168.43.1',
                                     8080,
                                     ctx,
                                     ConnectionMode.hotspot,
+                                    hostLabel: 'the hotspot host',
                                   );
                                 },
                               ),
@@ -2235,7 +2268,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                       HardwareManager.openBluetoothSettings,
                                   icon: const Icon(Icons.bluetooth, size: 14),
                                   label: const Text(
-                                    'Bluetooth',
+                                    'Bluetooth Settings',
                                     style: TextStyle(fontSize: 11),
                                   ),
                                   style: TextButton.styleFrom(
@@ -2315,11 +2348,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                     borderRadius: BorderRadius.circular(10),
                                   ),
                                 ),
-                                onPressed: () => _connectToHost(
+                                onPressed: () => _promptRoomCodeAndConnect(
                                   room.ipAddress,
                                   room.port,
                                   ctx,
                                   ConnectionMode.hotspot,
+                                  hostLabel: "${room.hostName}'s room",
                                 ),
                                 child: const Text(
                                   'JOIN',
@@ -2393,11 +2427,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             onPressed: () {
                               final ip = _ipController.text.trim();
                               if (ip.isNotEmpty) {
-                                _connectToHost(
+                                _promptRoomCodeAndConnect(
                                   ip,
                                   8080,
                                   ctx,
                                   ConnectionMode.hotspot,
+                                  hostLabel: ip,
                                 );
                               }
                             },
@@ -2415,11 +2450,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () {
-                  _dialogStateSetter = null;
-                  _discovery.stop();
-                  Navigator.of(ctx).pop();
-                },
+                onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text(
                   'CLOSE',
                   style: TextStyle(color: Colors.white54),
@@ -2430,15 +2461,166 @@ class _LobbyScreenState extends State<LobbyScreen> {
         },
       ),
     );
+    // Any dismissal (CLOSE, barrier tap, or joining a room) ends the
+    // scan: cancel the subscription and stop discovery sockets/timers.
+    _stopScanning();
   }
 
-  void _connectToHost(
+  /// Asks for the host's 6-digit room code, then connects. Every join
+  /// path (discovered room, quick-join hotspot, manual IP) goes through
+  /// here so the code is always collected before connecting.
+  Future<void> _promptRoomCodeAndConnect(
     String ip,
     int port,
     BuildContext dialogCtx,
-    ConnectionMode mode,
-  ) async {
+    ConnectionMode mode, {
+    required String hostLabel,
+  }) async {
+    final codeController = TextEditingController();
+    String? errorText;
+
+    final roomCode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: GameColors.surfaceDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.pin, color: GameColors.gold),
+              SizedBox(width: 10),
+              Text(
+                'ENTER ROOM CODE',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Ask the host for the 6-digit room code shown on their '
+                'waiting-room screen to join $hostLabel.',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: codeController,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                textAlign: TextAlign.center,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                style: const TextStyle(
+                  color: GameColors.goldLight,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 8,
+                  fontFamily: GameColors.serif,
+                ),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: GameColors.surfaceElevated,
+                  hintText: '000000',
+                  hintStyle: const TextStyle(
+                    color: Colors.white24,
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 8,
+                    fontFamily: GameColors.serif,
+                  ),
+                  counterText: '',
+                  errorText: errorText,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(
+                      color: GameColors.gold,
+                      width: 1.5,
+                    ),
+                  ),
+                ),
+                onChanged: (_) {
+                  if (errorText != null) {
+                    setDialogState(() => errorText = null);
+                  }
+                },
+                onSubmitted: (_) {
+                  final code = codeController.text.trim();
+                  if (code.length == 6) {
+                    Navigator.of(ctx).pop(code);
+                  } else {
+                    setDialogState(
+                      () => errorText = 'Enter the 6-digit room code.',
+                    );
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text(
+                'CANCEL',
+                style: TextStyle(color: Colors.white54),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GameColors.gold,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+              ),
+              onPressed: () {
+                final code = codeController.text.trim();
+                if (code.length == 6) {
+                  Navigator.of(ctx).pop(code);
+                } else {
+                  setDialogState(
+                    () => errorText = 'Enter the 6-digit room code.',
+                  );
+                }
+              },
+              child: const Text(
+                'JOIN ROOM',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    codeController.dispose();
+
+    if (roomCode == null || !mounted || !dialogCtx.mounted) return;
+    await _connectToHost(ip, port, dialogCtx, mode, roomCode: roomCode);
+  }
+
+  Future<void> _connectToHost(
+    String ip,
+    int port,
+    BuildContext dialogCtx,
+    ConnectionMode mode, {
+    required String roomCode,
+  }) async {
     Navigator.of(dialogCtx).pop();
+    // Joining ends the scan (the join dialog's cleanup also runs, but
+    // stop here too so discovery never runs during the match).
+    _stopScanning();
     final name = _nameController.text.trim().isNotEmpty
         ? _nameController.text.trim()
         : 'Player';
@@ -2448,7 +2630,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
     final client = GameClient(localPlayerId: myId, localPlayerName: name);
 
-    showDialog(
+    // A wrong room code is rejected by the host during the handshake.
+    // Depending on the client implementation that surfaces either as a
+    // connect() throw or as an error-stream event right after connect;
+    // listen from the start so both paths show the same clear message
+    // instead of landing in a dead waiting room.
+    String? handshakeError;
+    final errorSub = client.errorStream.listen((error) {
+      handshakeError ??= error;
+    });
+
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => const Center(
@@ -2457,7 +2649,27 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
 
     try {
-      await client.connect(hostIp: ip, port: port);
+      await client.connect(hostIp: ip, port: port, roomCode: roomCode);
+      // Give an asynchronous handshake rejection a brief chance to
+      // arrive before entering the waiting room.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      final error = handshakeError;
+      if (error != null && error.toLowerCase().contains('room code')) {
+        await client.disconnect();
+        if (mounted) {
+          Navigator.of(context).pop();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Wrong room code. Check the 6-digit code on the '
+                "host's screen and try again.",
+              ),
+              backgroundColor: GameColors.red,
+            ),
+          );
+        }
+        return;
+      }
       if (mounted) {
         Navigator.of(context).pop();
 
@@ -2475,13 +2687,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
     } catch (e) {
       if (mounted) {
         Navigator.of(context).pop();
+        final isWrongCode = e.toString().toLowerCase().contains('room code');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to connect to Host: $e'),
+            content: Text(
+              isWrongCode
+                  ? 'Wrong room code. Check the 6-digit code on the '
+                        "host's screen and try again."
+                  : 'Failed to connect to Host: $e',
+            ),
             backgroundColor: GameColors.red,
           ),
         );
       }
+    } finally {
+      await errorSub.cancel();
     }
   }
 
@@ -2854,20 +3074,23 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           ),
                           const SizedBox(height: 8),
                           // Card Fan Crest logo mark + version footer.
-                          const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              CardFanCrestLogo(size: 30),
-                              SizedBox(width: 8),
-                              Text(
-                                'v1.0.0 • Flutter • Royal Casino Luxe Theme',
-                                style: TextStyle(
-                                  color: Color(0xFFB99A5F),
-                                  fontSize: 10,
-                                  letterSpacing: 0.6,
+                          const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                CardFanCrestLogo(size: 30),
+                                SizedBox(width: 8),
+                                Text(
+                                  'v1.0.0 • Flutter • Royal Casino Luxe Theme',
+                                  style: TextStyle(
+                                    color: Color(0xFFB99A5F),
+                                    fontSize: 10,
+                                    letterSpacing: 0.6,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),

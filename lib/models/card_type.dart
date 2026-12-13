@@ -11,8 +11,7 @@ enum CardType {
       this == CardType.reverse ||
       this == CardType.drawTwo;
 
-  bool get isWildCard =>
-      this == CardType.wild || this == CardType.wildDrawFour;
+  bool get isWildCard => this == CardType.wild || this == CardType.wildDrawFour;
 
   int get defaultScoreValue {
     switch (this) {

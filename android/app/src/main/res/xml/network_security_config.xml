@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network security config (audit M-03).
+
+  Why cleartext is permitted at all:
+    UNO Master multiplayer is peer-to-peer on the local network. A phone
+    hosts the game and other phones on the same Wi-Fi / hotspot /
+    Bluetooth-tethering network connect to it over plain ws:// and http://
+    at whatever private IP address DHCP gave the host (192.168.x.x,
+    10.x.x.x, 172.16-31.x.x, 192.168.43.x for hotspot, 192.168.44.x for
+    Bluetooth PAN, ...). There is no server, no DNS name, and no CA that
+    could issue a certificate for a phone's LAN address, so TLS is not
+    possible for this traffic.
+
+  Honest limitation:
+    Android's network security config can only scope cleartext by
+    *hostname* (domain-config), and domain-config entries match DNS
+    names, not IP ranges. There is no way to say "cleartext only to
+    RFC1918 / link-local addresses". The LAN peer's address is an
+    arbitrary private IP known only at runtime, so the only config that
+    keeps LAN multiplayer working is base-config
+    cleartextTrafficPermitted="true", which is effectively global for
+    the platform networking stack. This file therefore does NOT restrict
+    cleartext to the LAN; it only documents why it is on and replaces the
+    blanket android:usesCleartextTraffic manifest attribute with an
+    explicit, reviewable config.
+
+    Note also that this config governs the Android platform stack
+    (HttpURLConnection, WebView, etc.). Flutter's dart:io sockets do not
+    consult it. The real control is in app code: cleartext ws/http must
+    only ever be aimed at a user-entered or LAN-discovered peer address,
+    never at a public internet endpoint. The app has no public backend
+    endpoints; if one is ever added, pin it here with a domain-config
+    cleartextTrafficPermitted="false" for that hostname (and use https).
+
+  No domain-config entries are declared today because the app talks to
+  no named hosts at all; inventing placeholder domains would restrict
+  nothing real.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
